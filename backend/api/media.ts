@@ -1,0 +1,29 @@
+import { supabaseAdmin } from "@backend/integrations/supabase/client.server";
+
+/**
+ * Serves files from the private media library. Uploads are staff-only; this
+ * address only streams them to visitors, so no storage needs to be public.
+ */
+export async function handleMediaRequest(request: Request, splat: string): Promise<Response> {
+  if (!/^[a-z0-9]+(\/[a-zA-Z0-9._-]+)+$/.test(splat) || splat.includes("..")) {
+    return new Response("Not found", { status: 404 });
+  }
+  const { data } = await supabaseAdmin.storage.from("media").createSignedUrl(splat, 120);
+  if (!data?.signedUrl) return new Response("Not found", { status: 404 });
+
+  const range = request.headers.get("range");
+  const upstream = await fetch(data.signedUrl, range ? { headers: { range } } : {});
+  if (!upstream.ok) return new Response("Not found", { status: 404 });
+
+  const headers = new Headers({
+    "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+    "X-Content-Type-Options": "nosniff",
+    // An uploaded SVG can never run scripts, even when opened directly.
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new Response(upstream.body, { status: upstream.status, headers });
+}

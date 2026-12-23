@@ -1,0 +1,48 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1789762827809,
+      "tag": "0000_create_leads_notes_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1789763818707,
+      "tag": "0001_admin_roles_and_login_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1789764305406,
+      "tag": "0002_restrict_has_role_execute",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1789767599822,
+      "tag": "0003_harden_table_grants_least_privilege",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797786765281,
+      "tag": "0004_add_staff_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797787746972,
+      "tag": "0005_cms_platform",
+      "breakpoints": true
+    }
+  ]
+}

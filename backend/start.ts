@@ -2,7 +2,27 @@ import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/r
 
 import { renderErrorPage } from "./lib/error-page";
 import { securityHeaders } from "./lib/security-headers";
-import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+
+// Browser-only session attachment: during SSR there is no browser session, and
+// calling supabase.auth.getSession() on the server would fail public routes
+// whenever VITE_SUPABASE_* env vars are absent. Protected server functions
+// still enforce `requireSupabaseAuth` and `requireStaff` on the server.
+const ssrSafeSupabaseAuth = createMiddleware({ type: "function" }).client(async ({ next }) => {
+  if (typeof window === "undefined") {
+    return next();
+  }
+  try {
+    const { supabase } = await import("@/integrations/supabase/client");
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    return next({
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch (error) {
+    console.error("Failed to attach Supabase auth session:", error);
+    return next();
+  }
+});
 
 // Applies CSP and the other hardening headers to every server response.
 const securityHeadersMiddleware = createMiddleware().server(async ({ next }) => {
@@ -40,6 +60,6 @@ const csrfMiddleware = createCsrfMiddleware({
 });
 
 export const startInstance = createStart(() => ({
-  functionMiddleware: [attachSupabaseAuth],
+  functionMiddleware: [ssrSafeSupabaseAuth],
   requestMiddleware: [securityHeadersMiddleware, errorMiddleware, csrfMiddleware],
 }));

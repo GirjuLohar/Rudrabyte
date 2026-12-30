@@ -93,7 +93,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   loader: ({ context }) => context.queryClient.ensureQueryData(siteQuery),
   head: ({ loaderData }) => {
     const { seo, brand, theme } = loaderData?.settings ?? defaultSettings;
-    const sharingImage = seo.ogImage.startsWith("https://") ? seo.ogImage : pageUrl(seo.ogImage);
+    const ogImage = seo.ogImage || "/og-image.jpg";
+    const sharingImage = ogImage.startsWith("https://") ? ogImage : pageUrl(ogImage);
     return {
       meta: [
         { charSet: "utf-8" },

@@ -12,7 +12,21 @@
  *   ID later does not require a header change.
  */
 
-const SUPABASE_URL = "https://ahwutkallzuzajjlluic.supabase.co";
+const DEFAULT_SUPABASE_URL = "https://ahwutkallzuzajjlluic.supabase.co";
+
+function getSupabaseOrigins(): string[] {
+  const raw =
+    process.env["SUPABASE_URL"]?.trim() ||
+    process.env["VITE_SUPABASE_URL"]?.trim() ||
+    DEFAULT_SUPABASE_URL;
+  try {
+    const parsed = new URL(raw);
+    const wsProtocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+    return [parsed.origin, `${wsProtocol}//${parsed.host}`];
+  } catch {
+    return [DEFAULT_SUPABASE_URL, "wss://ahwutkallzuzajjlluic.supabase.co"];
+  }
+}
 
 const LOVABLE_HOSTS = [
   "https://*.lovable.app",
@@ -48,8 +62,7 @@ export function buildContentSecurityPolicy(isDev: boolean): string {
 
   const connectSrc = [
     "'self'",
-    SUPABASE_URL,
-    "wss://ahwutkallzuzajjlluic.supabase.co",
+    ...getSupabaseOrigins(),
     ...ANALYTICS_CONNECT_HOSTS,
     ...LOVABLE_HOSTS,
     ...(isDev ? ["ws:", "wss:"] : []),

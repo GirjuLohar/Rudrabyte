@@ -51,11 +51,15 @@ export const getPage = createServerFn({ method: "GET" })
   .handler(({ data }) => loadPage(data.slug));
 
 export const getServices = createServerFn({ method: "GET" }).handler(async () => {
-  const { data } = await publicDb()
+  const { data, error } = await publicDb()
     .from("services")
     .select("*")
     .eq("is_published", true)
     .order("sort_order");
+  if (error) {
+    console.error("getServices failed:", error.message);
+    throw new Error("Unable to load services right now.");
+  }
   return (data ?? []) as Service[];
 });
 
@@ -72,10 +76,17 @@ export const getService = createServerFn({ method: "GET" })
         .order("sort_order"),
       db.from("projects").select("*").eq("is_published", true).order("sort_order"),
     ]);
+    if (one.error) {
+      console.error(`getService(${data.slug}) failed:`, one.error.message);
+      throw new Error("Unable to load service details right now.");
+    }
+    if (all.error) console.error("getService related services failed:", all.error.message);
+    if (projects.error)
+      console.error("getService related projects failed:", projects.error.message);
     if (!one.data) return null;
     const service = one.data as Service;
     const related = ((projects.data ?? []) as Project[])
-      .filter((p) => p.services.includes(service.title))
+      .filter((p) => Array.isArray(p.services) && p.services.includes(service.title))
       .slice(0, 3);
     const others = (
       (all.data ?? []) as Pick<Service, "slug" | "title" | "short_description" | "is_primary">[]
@@ -86,11 +97,15 @@ export const getService = createServerFn({ method: "GET" })
   });
 
 export const getProjects = createServerFn({ method: "GET" }).handler(async () => {
-  const { data } = await publicDb()
+  const { data, error } = await publicDb()
     .from("projects")
     .select("*")
     .eq("is_published", true)
     .order("sort_order");
+  if (error) {
+    console.error("getProjects failed:", error.message);
+    throw new Error("Unable to load projects right now.");
+  }
   return (data ?? []) as Project[];
 });
 
@@ -98,21 +113,26 @@ export const getProject = createServerFn({ method: "GET" })
   .inputValidator((d: { slug: string }) => z.object({ slug }).parse(d))
   .handler(async ({ data }) => {
     const db = publicDb();
-    const { data: row } = await db
+    const { data: row, error } = await db
       .from("projects")
       .select("*")
       .eq("slug", data.slug)
       .eq("is_published", true)
       .maybeSingle();
+    if (error) {
+      console.error(`getProject(${data.slug}) failed:`, error.message);
+      throw new Error("Unable to load project details right now.");
+    }
     if (!row) return null;
     const project = row as Project;
-    const { data: rest } = await db
+    const { data: rest, error: restError } = await db
       .from("projects")
       .select("*")
       .eq("is_published", true)
       .neq("id", project.id)
       .order("sort_order")
       .limit(12);
+    if (restError) console.error("getProject related failed:", restError.message);
     const others = (rest ?? []) as Project[];
     const related = [
       ...others.filter((p) => p.category === project.category),
@@ -145,8 +165,8 @@ export const getPosts = createServerFn({ method: "GET" })
     if (data.category) query = query.eq("category", data.category);
     if (data.tag) query = query.contains("tags", JSON.stringify([data.tag]));
     if (data.q) {
-      const term = data.q.replace(/[%_,()\\]/g, " ");
-      query = query.or(`title.ilike.%${term}%,excerpt.ilike.%${term}%`);
+      const term = data.q.replace(/[%_,()\\"]/g, " ").trim();
+      if (term) query = query.or(`title.ilike.%${term}%,excerpt.ilike.%${term}%`);
     }
     const [list, cats] = await Promise.all([
       query
@@ -155,6 +175,11 @@ export const getPosts = createServerFn({ method: "GET" })
         .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1),
       db.from("posts").select("category").eq("is_published", true).lte("published_at", now),
     ]);
+    if (list.error) {
+      console.error("getPosts failed:", list.error.message);
+      throw new Error("Unable to load blog posts right now.");
+    }
+    if (cats.error) console.error("getPosts categories failed:", cats.error.message);
     const categories = [
       ...new Set(((cats.data ?? []) as { category: string }[]).map((c) => c.category)),
     ]
@@ -173,16 +198,20 @@ export const getPost = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const db = publicDb();
     const now = new Date().toISOString();
-    const { data: row } = await db
+    const { data: row, error } = await db
       .from("posts")
       .select("*")
       .eq("slug", data.slug)
       .eq("is_published", true)
       .lte("published_at", now)
       .maybeSingle();
+    if (error) {
+      console.error(`getPost(${data.slug}) failed:`, error.message);
+      throw new Error("Unable to load this article right now.");
+    }
     if (!row) return null;
     const post = row as Post;
-    const { data: rest } = await db
+    const { data: rest, error: restError } = await db
       .from("posts")
       .select(`${POST_COLS},content`)
       .eq("is_published", true)
@@ -190,6 +219,7 @@ export const getPost = createServerFn({ method: "GET" })
       .neq("id", post.id)
       .order("published_at", { ascending: false })
       .limit(12);
+    if (restError) console.error("getPost related failed:", restError.message);
     const others = summarise(rest);
     const related = [
       ...others.filter((p) => p.category === post.category),
@@ -199,11 +229,15 @@ export const getPost = createServerFn({ method: "GET" })
   });
 
 export const getFaqs = createServerFn({ method: "GET" }).handler(async () => {
-  const { data } = await publicDb()
+  const { data, error } = await publicDb()
     .from("faqs")
     .select("*")
     .eq("is_published", true)
     .order("sort_order");
+  if (error) {
+    console.error("getFaqs failed:", error.message);
+    throw new Error("Unable to load FAQs right now.");
+  }
   return (data ?? []) as Faq[];
 });
 

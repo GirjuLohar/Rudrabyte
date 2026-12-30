@@ -1,5 +1,3 @@
-import monogram from "@/assets/rudrabyte-monogram.png.asset.json";
-import brandHero from "@/assets/rudrabyte-brand-hero.png.asset.json";
 import { site } from "@backend/shared/site";
 
 /**
@@ -12,10 +10,10 @@ export const defaultSettings = {
     tagline: site.tagline,
     description:
       "Rudrabyte is a remote-first digital agency and technology partner for websites, web applications, HR support, marketing, video and design.",
-    logo: monogram.url,
-    logoDark: monogram.url,
+    logo: "/rudrabyte-mark.png",
+    logoDark: "/rudrabyte-mark.png",
     favicon: "/favicon.png",
-    homeImage: brandHero.url,
+    homeImage: "/og-image.jpg",
     homeImageAlt: "Rudrabyte gold monogram brand banner",
     whyUs: [
       {

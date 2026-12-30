@@ -4,7 +4,7 @@
  * Private areas are never indexable.
  */
 function baseUrl(requestUrl: string) {
-  const configured = process.env["SITE_URL"] ?? process.env["VITE_SITE_URL"];
+  const configured = process.env["SITE_URL"]?.trim() || process.env["VITE_SITE_URL"]?.trim();
   if (configured) return configured.replace(/\/$/, "");
   return new URL(requestUrl).origin;
 }

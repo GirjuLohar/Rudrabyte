@@ -1,7 +1,36 @@
 import "./lib/error-capture";
 
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+
+// Plain `node .output/server/index.mjs` does not auto-load `.env` files.
+// Load project `.env` first and `~/deploys/shared/.env` as fallback (using
+// os.homedir(), since Node does not expand `~`), without overwriting values
+// already injected by the hosting platform or project `.env`.
+function loadLocalEnv() {
+  if (typeof process === "undefined" || typeof process.loadEnvFile !== "function") return;
+  const candidates = [
+    ...new Set([
+      resolve(process.cwd(), ".env"),
+      resolve(process.cwd(), "..", "shared", ".env"),
+      join(homedir(), "deploys", "shared", ".env"),
+    ]),
+  ];
+  for (const envPath of candidates) {
+    if (!existsSync(envPath)) continue;
+    try {
+      process.loadEnvFile(envPath);
+    } catch (error) {
+      console.error(`[env] Failed to load ${envPath}:`, error);
+    }
+  }
+}
+
+loadLocalEnv();
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;

@@ -1,5 +1,5 @@
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
-import { notFound } from "@tanstack/react-router";
+import { notFound, useRouter } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
 import { getPage } from "@backend/functions/cms.functions";
 import { seo } from "@/lib/seo";
@@ -58,11 +58,19 @@ export function PageNotFound() {
 }
 
 export function PageError({ reset }: { reset: () => void }) {
+  const router = useRouter();
   return (
     <div className="container-page py-24 text-center">
       <h1 className="font-display text-3xl font-semibold">This page didn't load</h1>
       <p className="text-muted-foreground mt-3">Please try again in a moment.</p>
-      <button type="button" onClick={reset} className="text-gold mt-6 underline underline-offset-4">
+      <button
+        type="button"
+        onClick={() => {
+          void router.invalidate();
+          reset();
+        }}
+        className="text-gold mt-6 underline underline-offset-4"
+      >
         Try again
       </button>
     </div>

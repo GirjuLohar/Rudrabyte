@@ -270,7 +270,7 @@ function ServicePage() {
               description="Share what you need and we'll reply with an honest view on scope, approach and timeline."
             />
             <div className="bg-card mt-8 rounded-lg border p-6 md:p-8">
-              <ContactForm defaultService={s.title} source="Service page" />
+              <ContactForm key={s.slug} defaultService={s.title} source="Service page" />
             </div>
           </div>
         </Section>

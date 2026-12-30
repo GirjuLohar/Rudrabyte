@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import monogram from "@/assets/rudrabyte-monogram.png.asset.json";
 import { useSite } from "@/lib/cms/queries";
 import { cn } from "@/lib/utils";
 
+const DEFAULT_LOGO = "/rudrabyte-mark.png";
+
 // Intrinsic sizes of the built-in artwork, so the browser reserves the right shape.
 const intrinsic: Record<string, { width: number; height: number }> = {
-  [monogram.url]: { width: 1254, height: 1254 },
+  [DEFAULT_LOGO]: { width: 256, height: 256 },
 };
 
 /**
@@ -24,8 +25,8 @@ export function Logo({
   size?: "sm" | "md" | "lg";
 }) {
   const { brand } = useSite().settings;
-  const src = (variant === "dark" ? brand.logoDark : brand.logo) || monogram.url;
-  const isBuiltInMonogram = src === monogram.url;
+  const src = (variant === "dark" ? brand.logoDark : brand.logo) || DEFAULT_LOGO;
+  const isBuiltInMonogram = src === DEFAULT_LOGO;
   return (
     <Link
       to="/"

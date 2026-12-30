@@ -15,17 +15,30 @@ const staticPaths: { path: string; priority: string; changefreq: string }[] = [
   { path: "/terms", priority: "0.3", changefreq: "yearly" },
 ];
 
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
 function baseUrl(requestUrl: string) {
-  const configured = process.env["SITE_URL"] ?? process.env["VITE_SITE_URL"];
+  const configured = process.env["SITE_URL"]?.trim() || process.env["VITE_SITE_URL"]?.trim();
   if (configured) return configured.replace(/\/$/, "");
   return new URL(requestUrl).origin;
 }
 
 export async function handleSitemapRequest(request: Request): Promise<Response> {
   const base = baseUrl(request.url);
+  const dynamicPaths = await loadSitemapPaths().catch((error) => {
+    console.error("sitemap dynamic paths failed:", error);
+    return [];
+  });
   const entries = [
     ...staticPaths,
-    ...(await loadSitemapPaths().catch(() => [])).map((e) => ({
+    ...dynamicPaths.map((e) => ({
       path: e.path,
       priority: e.path.startsWith("/services/") ? "0.8" : "0.6",
       changefreq: "monthly",
@@ -37,7 +50,7 @@ export async function handleSitemapRequest(request: Request): Promise<Response> 
 ${entries
   .map(
     (e) =>
-      `  <url>\n    <loc>${base}${e.path}</loc>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`,
+      `  <url>\n    <loc>${escapeXml(`${base}${e.path}`)}</loc>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`,
   )
   .join("\n")}
 </urlset>

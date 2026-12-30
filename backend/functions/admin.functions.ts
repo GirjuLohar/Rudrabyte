@@ -1,17 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { leadStatusLabels } from "@backend/shared/lead-schema";
-import { requireSupabaseAuth } from "@backend/integrations/supabase/auth-middleware";
+import { requireAuth } from "@backend/lib/auth-middleware.server";
 import type { Database } from "@backend/shared/supabase-types";
+import { audit, requireStaff, type StaffContext } from "@backend/lib/audit.server";
+import { ALL_ROLES, LEAD_ROLES, type Role } from "@backend/shared/cms/schema";
 
 export type Lead = Database["public"]["Tables"]["leads"]["Row"];
 export type LeadStatus = Database["public"]["Enums"]["lead_status"];
 export type LeadNote = Database["public"]["Tables"]["lead_notes"]["Row"];
+export type AuditLogRow = Database["public"]["Tables"]["audit_logs"]["Row"];
 
 const statusValues = ["NEW", "CONTACTED", "DISCUSSION", "PROPOSAL", "WON", "LOST"] as const;
-
-import { audit, requireStaff, type StaffContext } from "@backend/lib/audit.server";
-import { ALL_ROLES, LEAD_ROLES, type Role } from "@backend/shared/cms/schema";
 
 /** Enquiries are limited to Super Admin, Admin and CRM Manager. */
 const assertAdmin = (context: StaffContext, roles: readonly Role[] = LEAD_ROLES) =>
@@ -20,11 +20,15 @@ const assertAdmin = (context: StaffContext, roles: readonly Role[] = LEAD_ROLES)
 /* ---------------------------------- leads --------------------------------- */
 
 export const listLeads = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }): Promise<Lead[]> => {
     await assertAdmin(context);
-    const { data, error } = await context.supabase
-      .from("leads")
+    if (context.driver === "mysql") {
+      const { mysqlListLeads } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlListLeads()) as unknown as Lead[];
+    }
+    const { data, error } = await context
+      .supabase!.from("leads")
       .select("*")
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
@@ -32,12 +36,16 @@ export const listLeads = createServerFn({ method: "GET" })
   });
 
 export const getLeadNotes = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { leadId: string }) => z.object({ leadId: z.string().uuid() }).parse(d))
   .handler(async ({ context, data }): Promise<LeadNote[]> => {
     await assertAdmin(context);
-    const { data: notes, error } = await context.supabase
-      .from("lead_notes")
+    if (context.driver === "mysql") {
+      const { mysqlListLeadNotes } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlListLeadNotes(data.leadId)) as unknown as LeadNote[];
+    }
+    const { data: notes, error } = await context
+      .supabase!.from("lead_notes")
       .select("*")
       .eq("lead_id", data.leadId)
       .order("created_at", { ascending: false });
@@ -46,7 +54,7 @@ export const getLeadNotes = createServerFn({ method: "POST" })
   });
 
 export const addLeadNote = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { leadId: string; note: string; kind?: "note" | "follow_up" }) =>
     z
       .object({
@@ -58,8 +66,14 @@ export const addLeadNote = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }) => {
     await assertAdmin(context);
-    const { data: note, error } = await context.supabase
-      .from("lead_notes")
+    if (context.driver === "mysql") {
+      const { mysqlAddLeadNote } = await import("@backend/db/mysql-queries.server");
+      const note = await mysqlAddLeadNote(data.leadId, data.note, data.kind);
+      await audit("NOTE_ADDED", "lead", data.leadId, {}, context.userId);
+      return note as unknown as LeadNote;
+    }
+    const { data: note, error } = await context
+      .supabase!.from("lead_notes")
       .insert({ lead_id: data.leadId, note: data.note, kind: data.kind })
       .select("*")
       .single();
@@ -69,18 +83,36 @@ export const addLeadNote = createServerFn({ method: "POST" })
   });
 
 export const updateLeadStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { leadId: string; status: LeadStatus }) =>
     z.object({ leadId: z.string().uuid(), status: z.enum(statusValues) }).parse(d),
   )
   .handler(async ({ context, data }) => {
     await assertAdmin(context);
-    const { error } = await context.supabase
-      .from("leads")
+    if (context.driver === "mysql") {
+      const { mysqlAddLeadNote, mysqlUpdateLeadStatus } =
+        await import("@backend/db/mysql-queries.server");
+      await mysqlUpdateLeadStatus(data.leadId, data.status);
+      await mysqlAddLeadNote(
+        data.leadId,
+        `Status changed to ${leadStatusLabels[data.status]}`,
+        "history",
+      );
+      await audit(
+        "LEAD_STATUS_CHANGED",
+        "lead",
+        data.leadId,
+        { status: data.status },
+        context.userId,
+      );
+      return { ok: true as const };
+    }
+    const { error } = await context
+      .supabase!.from("leads")
       .update({ status: data.status })
       .eq("id", data.leadId);
     if (error) throw new Error(error.message);
-    await context.supabase.from("lead_notes").insert({
+    await context.supabase!.from("lead_notes").insert({
       lead_id: data.leadId,
       note: `Status changed to ${leadStatusLabels[data.status]}`,
       kind: "history",
@@ -117,24 +149,36 @@ const editSchema = z.object({
 });
 
 export const updateLead = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: z.input<typeof editSchema>) => editSchema.parse(d))
   .handler(async ({ context, data }) => {
     await assertAdmin(context);
     const { leadId, ...fields } = data;
-    const { error } = await context.supabase.from("leads").update(fields).eq("id", leadId);
+    if (context.driver === "mysql") {
+      const { mysqlUpdateLead } = await import("@backend/db/mysql-queries.server");
+      await mysqlUpdateLead(leadId, fields);
+      await audit("LEAD_EDITED", "lead", leadId, { fields: Object.keys(fields) }, context.userId);
+      return { ok: true as const };
+    }
+    const { error } = await context.supabase!.from("leads").update(fields).eq("id", leadId);
     if (error) throw new Error(error.message);
     await audit("LEAD_EDITED", "lead", leadId, { fields: Object.keys(fields) }, context.userId);
     return { ok: true as const };
   });
 
 export const deleteLead = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { leadId: string }) => z.object({ leadId: z.string().uuid() }).parse(d))
   .handler(async ({ context, data }) => {
     await assertAdmin(context);
-    await context.supabase.from("lead_notes").delete().eq("lead_id", data.leadId);
-    const { error } = await context.supabase.from("leads").delete().eq("id", data.leadId);
+    if (context.driver === "mysql") {
+      const { mysqlDeleteLead } = await import("@backend/db/mysql-queries.server");
+      await mysqlDeleteLead(data.leadId);
+      await audit("LEAD_DELETED", "lead", data.leadId, {}, context.userId);
+      return { ok: true as const };
+    }
+    await context.supabase!.from("lead_notes").delete().eq("lead_id", data.leadId);
+    const { error } = await context.supabase!.from("leads").delete().eq("id", data.leadId);
     if (error) throw new Error(error.message);
     await audit("LEAD_DELETED", "lead", data.leadId, {}, context.userId);
     return { ok: true as const };
@@ -150,15 +194,23 @@ function csvCell(value: unknown) {
 }
 
 export const exportLeadsCsv = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }): Promise<{ csv: string; count: number }> => {
     await assertAdmin(context);
-    const { data, error } = await context.supabase
-      .from("leads")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (error) throw new Error(error.message);
-    const rows = (data ?? []) as Lead[];
+    const rows =
+      context.driver === "mysql"
+        ? await (async () => {
+            const { mysqlListLeads } = await import("@backend/db/mysql-queries.server");
+            return (await mysqlListLeads()) as unknown as Lead[];
+          })()
+        : await (async () => {
+            const { data, error } = await context
+              .supabase!.from("leads")
+              .select("*")
+              .order("created_at", { ascending: false });
+            if (error) throw new Error(error.message);
+            return (data ?? []) as Lead[];
+          })();
     const columns: (keyof Lead)[] = [
       "id",
       "created_at",
@@ -190,7 +242,7 @@ export const exportLeadsCsv = createServerFn({ method: "POST" })
 /* ---------------------------------- audit --------------------------------- */
 
 export const logAuthEvent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { action: "LOGIN" | "LOGOUT" | "PASSWORD_CHANGED" }) =>
     z.object({ action: z.enum(["LOGIN", "LOGOUT", "PASSWORD_CHANGED"]) }).parse(d),
   )
@@ -205,26 +257,35 @@ export const logAuthEvent = createServerFn({ method: "POST" })
  * never the values themselves — and is admin-gated like every other action.
  */
 export const getIntegrationStatus = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     await assertAdmin(context, ALL_ROLES);
+    const { isMysqlConfigured, isSupabaseConfigured, resolveDbDriver } =
+      await import("@backend/db/config.server");
     const has = (key: string) => Boolean(process.env[key]?.trim());
+    const dbDriver = resolveDbDriver();
     return {
       siteUrl: process.env["SITE_URL"]?.trim() || null,
+      dbDriver,
+      dbConfigured: dbDriver === "mysql" ? isMysqlConfigured() : isSupabaseConfigured(),
       turnstileSecret: has("TURNSTILE_SECRET_KEY"),
       turnstileSiteKey: has("VITE_TURNSTILE_SITE_KEY"),
     };
   });
 
 export const listAuditLogs = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .middleware([requireAuth])
+  .handler(async ({ context }): Promise<AuditLogRow[]> => {
     await assertAdmin(context);
-    const { data, error } = await context.supabase
-      .from("audit_logs")
+    if (context.driver === "mysql") {
+      const { mysqlListAuditLogs } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlListAuditLogs(300)) as unknown as AuditLogRow[];
+    }
+    const { data, error } = await context
+      .supabase!.from("audit_logs")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(300);
     if (error) throw new Error(error.message);
-    return data ?? [];
+    return (data ?? []) as AuditLogRow[];
   });

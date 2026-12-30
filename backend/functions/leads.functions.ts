@@ -1,6 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, getRequestHeader } from "@tanstack/react-start/server";
-import { createHash } from "node:crypto";
 import { leadSchema, type LeadInput } from "@backend/shared/lead-schema";
 
 export type SubmitLeadResult =
@@ -13,7 +12,8 @@ export type SubmitLeadResult =
 
 const MAX_BODY_CHARS = 20_000;
 
-function hashIp(ip: string) {
+async function hashIp(ip: string) {
+  const { createHash } = await import("node:crypto");
   return createHash("sha256").update(ip).digest("hex").slice(0, 64);
 }
 
@@ -50,18 +50,28 @@ export const submitLead = createServerFn({ method: "POST" })
         };
       }
       const lead = parsed.data;
+      const { resolveDbDriver } = await import("@backend/db/config.server");
+      const driver = resolveDbDriver();
 
       // The chosen service must exist in the published catalogue.
       if (lead.service !== "Not sure yet") {
-        const { publicDb } = await import("@backend/lib/cms/public.server");
-        const { data: match } = await publicDb()
-          .from("services")
-          .select("id")
-          .eq("title", lead.service)
-          .eq("is_published", true)
-          .limit(1);
-        if (!match?.length) {
-          return { ok: false, code: "validation", message: "Please choose a service." };
+        if (driver === "mysql") {
+          const { mysqlServiceTitleExists } = await import("@backend/db/mysql-queries.server");
+          const exists = await mysqlServiceTitleExists(lead.service);
+          if (!exists) {
+            return { ok: false, code: "validation", message: "Please choose a service." };
+          }
+        } else {
+          const { publicDb } = await import("@backend/lib/cms/public.server");
+          const { data: match } = await publicDb()
+            .from("services")
+            .select("id")
+            .eq("title", lead.service)
+            .eq("is_published", true)
+            .limit(1);
+          if (!match?.length) {
+            return { ok: false, code: "validation", message: "Please choose a service." };
+          }
         }
       }
 
@@ -85,9 +95,60 @@ export const submitLead = createServerFn({ method: "POST" })
         };
       }
 
-      const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
-      const ipHash = hashIp(ip);
+      const ipHash = await hashIp(ip);
       const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+      if (driver === "mysql") {
+        const {
+          mysqlCountLeadsByIpSince,
+          mysqlHasDuplicateLeadSince,
+          mysqlInsertAuditLog,
+          mysqlInsertLead,
+        } = await import("@backend/db/mysql-queries.server");
+        const recentCount = await mysqlCountLeadsByIpSince(ipHash, hourAgo);
+        if (recentCount >= 5) {
+          return {
+            ok: false,
+            code: "rate_limited",
+            message:
+              "You've sent several enquiries recently. Please try again later or email us directly.",
+          };
+        }
+        const isDuplicate = await mysqlHasDuplicateLeadSince(lead.email, lead.message, tenMinAgo);
+        if (isDuplicate) {
+          return {
+            ok: false,
+            code: "duplicate",
+            message: "We've already received this enquiry — we'll be in touch shortly.",
+          };
+        }
+        const insertedId = await mysqlInsertLead({
+          name: lead.name,
+          company: lead.company || null,
+          email: lead.email,
+          phone: lead.phone || null,
+          service: lead.service,
+          message: lead.message,
+          budget: lead.budget ?? null,
+          project_type: lead.projectType ?? null,
+          preferred_contact_method: lead.preferredContactMethod ?? null,
+          timeline: lead.timeline ?? null,
+          referral_source: lead.referralSource ?? null,
+          source: lead.source ?? "Contact form",
+          ip_hash: ipHash,
+        });
+        await mysqlInsertAuditLog(
+          "LEAD_CREATED",
+          "lead",
+          insertedId,
+          { service: lead.service, source: lead.source ?? "Contact form" },
+          null,
+        ).catch((err) => console.error("lead audit failed:", err));
+        return { ok: true, id: insertedId };
+      }
+
+      const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
 
       // Rate limit: max 5 submissions per IP per hour.
       const { count } = await supabaseAdmin
@@ -106,7 +167,6 @@ export const submitLead = createServerFn({ method: "POST" })
       }
 
       // Duplicate protection: same email + message within 10 minutes.
-      const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
       const { data: dupes } = await supabaseAdmin
         .from("leads")
         .select("id")

@@ -2,8 +2,9 @@ import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { supabase } from "@/integrations/supabase/client";
+import { logoutSession } from "@backend/functions/auth.functions";
 import { logAuthEvent } from "@backend/functions/admin.functions";
+import { hasSupabaseClientEnv } from "@/lib/auth-client";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
 import { Logo } from "@/components/site/Logo";
 import { Button } from "@/components/ui/button";
@@ -133,6 +134,7 @@ function DashboardLayout() {
   const [open, setOpen] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const logEvent = useServerFn(logAuthEvent);
+  const signOutServer = useServerFn(logoutSession);
   const fetchMe = useServerFn(getMe);
   const me = useQuery({ queryKey: ["me"], queryFn: () => fetchMe(), staleTime: 60_000 });
   const roles = me.data?.roles ?? [];
@@ -147,7 +149,19 @@ function DashboardLayout() {
     }
     await queryClient.cancelQueries();
     queryClient.clear();
-    await supabase.auth.signOut();
+    try {
+      await signOutServer();
+    } catch {
+      /* never block sign out */
+    }
+    if (hasSupabaseClientEnv()) {
+      try {
+        const { supabase } = await import("@/integrations/supabase/client");
+        await supabase.auth.signOut();
+      } catch {
+        /* ignore if Supabase is unused */
+      }
+    }
     await navigate({ to: "/auth", replace: true });
   }
 

@@ -7,24 +7,19 @@
  *   would break the Lovable editor preview, which embeds the app in an iframe.
  *   `frame-ancestors` gives the same clickjacking protection with an allow-list.
  * - The CSP allows exactly the third parties the app can load: Google Fonts,
- *   Google Analytics, Microsoft Clarity, Cloudflare Turnstile and the Supabase
- *   backend. Analytics hosts are listed even while dormant so that enabling an
- *   ID later does not require a header change.
+ *   Google Analytics, Microsoft Clarity, Cloudflare Turnstile, and (only when
+ *   Supabase env vars are configured) the Supabase backend origin.
  */
 
-const DEFAULT_SUPABASE_URL = "https://ahwutkallzuzajjlluic.supabase.co";
-
 function getSupabaseOrigins(): string[] {
-  const raw =
-    process.env["SUPABASE_URL"]?.trim() ||
-    process.env["VITE_SUPABASE_URL"]?.trim() ||
-    DEFAULT_SUPABASE_URL;
+  const raw = process.env["SUPABASE_URL"]?.trim() || process.env["VITE_SUPABASE_URL"]?.trim() || "";
+  if (!raw) return [];
   try {
     const parsed = new URL(raw);
     const wsProtocol = parsed.protocol === "https:" ? "wss:" : "ws:";
     return [parsed.origin, `${wsProtocol}//${parsed.host}`];
   } catch {
-    return [DEFAULT_SUPABASE_URL, "wss://ahwutkallzuzajjlluic.supabase.co"];
+    return [];
   }
 }
 

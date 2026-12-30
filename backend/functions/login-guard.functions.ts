@@ -1,12 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
-import { createHash } from "node:crypto";
 import { z } from "zod";
 
 const WINDOW_MINUTES = 15;
 const MAX_FAILURES = 5;
 
-function identifierFor(email: string) {
+async function identifierFor(email: string) {
+  const { createHash } = await import("node:crypto");
   const ip =
     getRequestHeader("cf-connecting-ip") ??
     getRequestHeader("x-forwarded-for")?.split(",")[0]?.trim() ??
@@ -15,8 +15,13 @@ function identifierFor(email: string) {
 }
 
 async function failuresInWindow(identifier: string) {
-  const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
+  const { resolveDbDriver } = await import("@backend/db/config.server");
   const since = new Date(Date.now() - WINDOW_MINUTES * 60 * 1000).toISOString();
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlCountLoginFailuresSince } = await import("@backend/db/mysql-queries.server");
+    return mysqlCountLoginFailuresSince(identifier, since);
+  }
+  const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
   const { count } = await supabaseAdmin
     .from("login_attempts")
     .select("id", { count: "exact", head: true })
@@ -32,7 +37,7 @@ const emailInput = z.object({ email: z.string().trim().email().max(255) });
 export const checkLoginAllowed = createServerFn({ method: "POST" })
   .inputValidator((d: { email: string }) => emailInput.parse(d))
   .handler(async ({ data }): Promise<{ allowed: boolean; message?: string }> => {
-    const failures = await failuresInWindow(identifierFor(data.email));
+    const failures = await failuresInWindow(await identifierFor(data.email));
     if (failures >= MAX_FAILURES) {
       return {
         allowed: false,
@@ -48,8 +53,18 @@ export const recordLoginAttempt = createServerFn({ method: "POST" })
     emailInput.extend({ successful: z.boolean() }).parse(d),
   )
   .handler(async ({ data }) => {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    const identifier = await identifierFor(data.email);
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlInsertAuditLog, mysqlRecordLoginAttempt } =
+        await import("@backend/db/mysql-queries.server");
+      await mysqlRecordLoginAttempt(identifier, data.successful);
+      if (!data.successful) {
+        await mysqlInsertAuditLog("LOGIN_FAILED", "auth", null, {}, null);
+      }
+      return { ok: true as const };
+    }
     const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
-    const identifier = identifierFor(data.email);
     await supabaseAdmin.from("login_attempts").insert({ identifier, successful: data.successful });
     if (data.successful) {
       await supabaseAdmin

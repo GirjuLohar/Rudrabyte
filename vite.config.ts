@@ -32,6 +32,7 @@ export default defineConfig({
         files: [
           "**/server/**",
           "**/backend/api/**",
+          "**/backend/db/**",
           "**/backend/integrations/**",
           "**/backend/lib/**",
         ],

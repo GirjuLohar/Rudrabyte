@@ -1,9 +1,14 @@
 import { createFileRoute, useNavigate, useRouter, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  getAuthStatus,
+  loginWithPassword,
+  requestPasswordReset,
+} from "@backend/functions/auth.functions";
 import { checkLoginAllowed, recordLoginAttempt } from "@backend/functions/login-guard.functions";
 import { logAuthEvent } from "@backend/functions/admin.functions";
+import { hasSupabaseClientEnv } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,12 +42,16 @@ function AuthPage() {
   const navigate = useNavigate();
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("signin");
+  const [authMode, setAuthMode] = useState<"mysql" | "supabase">("mysql");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const fetchStatus = useServerFn(getAuthStatus);
+  const loginLocal = useServerFn(loginWithPassword);
+  const requestReset = useServerFn(requestPasswordReset);
   const guard = useServerFn(checkLoginAllowed);
   const record = useServerFn(recordLoginAttempt);
   const logEvent = useServerFn(logAuthEvent);
@@ -51,14 +60,28 @@ function AuthPage() {
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    void supabase.auth.getUser().then(({ data }) => {
-      if (!cancelled && data.user) void navigate({ to: "/dashboard", replace: true });
-    });
+    void fetchStatus()
+      .then(async (status) => {
+        if (cancelled) return;
+        setAuthMode(status.mode);
+        if (status.user) {
+          void navigate({ to: "/dashboard", replace: true });
+          return;
+        }
+        if (status.mode === "supabase" && hasSupabaseClientEnv()) {
+          const { supabase } = await import("@/integrations/supabase/client");
+          const { data } = await supabase.auth.getUser();
+          if (!cancelled && data.user) void navigate({ to: "/dashboard", replace: true });
+        }
+      })
+      .catch(() => {
+        /* stay on sign-in form */
+      });
     return () => {
       cancelled = true;
       mounted.current = false;
     };
-  }, [navigate]);
+  }, [fetchStatus, navigate]);
 
   async function onSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -66,11 +89,23 @@ function AuthPage() {
     setNotice(null);
     setBusy(true);
     try {
+      if (authMode === "mysql") {
+        const res = await loginLocal({ data: { email, password } });
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        await router.invalidate();
+        await navigate({ to: "/dashboard", replace: true });
+        return;
+      }
+
       const allowed = await guard({ data: { email } });
       if (!allowed.allowed) {
         setError(allowed.message ?? "Too many attempts. Please try again later.");
         return;
       }
+      const { supabase } = await import("@/integrations/supabase/client");
       const { error: signInError } = await supabase.auth.signInWithPassword({
         email,
         password,
@@ -100,12 +135,18 @@ function AuthPage() {
     setNotice(null);
     setBusy(true);
     try {
-      await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/reset-password`,
-      });
-      setNotice(
-        "If that address has an admin account, a reset link is on its way. Check spam too.",
-      );
+      if (authMode === "mysql") {
+        const res = await requestReset({ data: { email } });
+        setNotice(res.message);
+      } else {
+        const { supabase } = await import("@/integrations/supabase/client");
+        await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${window.location.origin}/reset-password`,
+        });
+        setNotice(
+          "If that address has an admin account, a reset link is on its way. Check spam too.",
+        );
+      }
     } catch {
       setNotice(
         "If that address has an admin account, a reset link is on its way. Check spam too.",

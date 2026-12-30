@@ -39,6 +39,7 @@ import { Route as AuthenticatedDashboardMediaRouteImport } from './routes/_authe
 import { Route as AuthenticatedDashboardSettingsRouteImport } from './routes/_authenticated/dashboard/settings'
 import { Route as AuthenticatedDashboardUsersRouteImport } from './routes/_authenticated/dashboard/users'
 import { Route as ApiMediaSplatRouteImport } from './routes/api/media/$'
+import { Route as ApiMediaUploadRouteImport } from './routes/api/media/upload'
 import { Route as AuthenticatedDashboardContentCollectionRouteImport } from './routes/_authenticated/dashboard/content/$collection'
 import { Route as AuthenticatedDashboardPagesIndexRouteImport } from './routes/_authenticated/dashboard/pages/index'
 import { Route as AuthenticatedDashboardPagesPageIdRouteImport } from './routes/_authenticated/dashboard/pages/$pageId'
@@ -201,6 +202,11 @@ const ApiMediaSplatRoute = ApiMediaSplatRouteImport.update({
   path: '/api/media/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMediaUploadRoute = ApiMediaUploadRouteImport.update({
+  id: '/api/media/upload',
+  path: '/api/media/upload',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedDashboardContentCollectionRoute =
   AuthenticatedDashboardContentCollectionRouteImport.update({
     id: '/content/$collection',
@@ -255,6 +261,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/settings': typeof AuthenticatedDashboardSettingsRoute
   '/dashboard/users': typeof AuthenticatedDashboardUsersRoute
   '/api/media/$': typeof ApiMediaSplatRoute
+  '/api/media/upload': typeof ApiMediaUploadRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/dashboard/content/$collection': typeof AuthenticatedDashboardContentCollectionRoute
   '/dashboard/pages/$pageId': typeof AuthenticatedDashboardPagesPageIdRoute
@@ -289,6 +296,7 @@ export interface FileRoutesByTo {
   '/dashboard/settings': typeof AuthenticatedDashboardSettingsRoute
   '/dashboard/users': typeof AuthenticatedDashboardUsersRoute
   '/api/media/$': typeof ApiMediaSplatRoute
+  '/api/media/upload': typeof ApiMediaUploadRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
   '/dashboard/content/$collection': typeof AuthenticatedDashboardContentCollectionRoute
   '/dashboard/pages/$pageId': typeof AuthenticatedDashboardPagesPageIdRoute
@@ -326,6 +334,7 @@ export interface FileRoutesById {
   '/_authenticated/dashboard/settings': typeof AuthenticatedDashboardSettingsRoute
   '/_authenticated/dashboard/users': typeof AuthenticatedDashboardUsersRoute
   '/api/media/$': typeof ApiMediaSplatRoute
+  '/api/media/upload': typeof ApiMediaUploadRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/_authenticated/dashboard/content/$collection': typeof AuthenticatedDashboardContentCollectionRoute
   '/_authenticated/dashboard/pages/$pageId': typeof AuthenticatedDashboardPagesPageIdRoute
@@ -363,6 +372,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings'
     | '/dashboard/users'
     | '/api/media/$'
+    | '/api/media/upload'
     | '/dashboard/'
     | '/dashboard/content/$collection'
     | '/dashboard/pages/$pageId'
@@ -397,6 +407,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings'
     | '/dashboard/users'
     | '/api/media/$'
+    | '/api/media/upload'
     | '/dashboard'
     | '/dashboard/content/$collection'
     | '/dashboard/pages/$pageId'
@@ -433,6 +444,7 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard/settings'
     | '/_authenticated/dashboard/users'
     | '/api/media/$'
+    | '/api/media/upload'
     | '/_authenticated/dashboard/'
     | '/_authenticated/dashboard/content/$collection'
     | '/_authenticated/dashboard/pages/$pageId'
@@ -463,6 +475,7 @@ export interface RootRouteChildren {
   ProjectsIndexRoute: typeof ProjectsIndexRoute
   ServicesIndexRoute: typeof ServicesIndexRoute
   ApiMediaSplatRoute: typeof ApiMediaSplatRoute
+  ApiMediaUploadRoute: typeof ApiMediaUploadRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -677,6 +690,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMediaSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/media/upload': {
+      id: '/api/media/upload'
+      path: '/api/media/upload'
+      fullPath: '/api/media/upload'
+      preLoaderRoute: typeof ApiMediaUploadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/dashboard/content/$collection': {
       id: '/_authenticated/dashboard/content/$collection'
       path: '/content/$collection'
@@ -780,6 +800,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProjectsIndexRoute: ProjectsIndexRoute,
   ServicesIndexRoute: ServicesIndexRoute,
   ApiMediaSplatRoute: ApiMediaSplatRoute,
+  ApiMediaUploadRoute: ApiMediaUploadRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

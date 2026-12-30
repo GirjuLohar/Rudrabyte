@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabaseAuth } from "@backend/integrations/supabase/auth-middleware";
+import { requireAuth } from "@backend/lib/auth-middleware.server";
 import type { Json } from "@backend/shared/supabase-types";
 import { audit, requireStaff, type StaffContext } from "@backend/lib/audit.server";
 import { blocks, getBlock, type Section } from "@backend/shared/cms/blocks";
@@ -51,6 +51,16 @@ export const getPage = createServerFn({ method: "GET" })
   .handler(({ data }) => loadPage(data.slug));
 
 export const getServices = createServerFn({ method: "GET" }).handler(async () => {
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlListPublished } = await import("@backend/db/mysql-queries.server");
+    try {
+      return (await mysqlListPublished("services", "sort_order")) as unknown as Service[];
+    } catch (error) {
+      console.error("getServices (mysql) failed:", error);
+      throw new Error("Unable to load services right now.");
+    }
+  }
   const { data, error } = await publicDb()
     .from("services")
     .select("*")
@@ -66,6 +76,36 @@ export const getServices = createServerFn({ method: "GET" }).handler(async () =>
 export const getService = createServerFn({ method: "GET" })
   .inputValidator((d: { slug: string }) => z.object({ slug }).parse(d))
   .handler(async ({ data }) => {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlGetPublishedBySlug, mysqlGetPublishedServiceSummaryLinks, mysqlListPublished } =
+        await import("@backend/db/mysql-queries.server");
+      let one;
+      try {
+        one = await mysqlGetPublishedBySlug("services", data.slug);
+      } catch (error) {
+        console.error(`getService(${data.slug}) (mysql) failed:`, error);
+        throw new Error("Unable to load service details right now.");
+      }
+      if (!one) return null;
+      const [all, projects] = await Promise.all([
+        mysqlGetPublishedServiceSummaryLinks().catch((err) => {
+          console.error("getService related services (mysql) failed:", err);
+          return [];
+        }),
+        mysqlListPublished("projects", "sort_order").catch((err) => {
+          console.error("getService related projects (mysql) failed:", err);
+          return [];
+        }),
+      ]);
+      const service = one as unknown as Service;
+      const related = (projects as unknown as Project[])
+        .filter((p) => Array.isArray(p.services) && p.services.includes(service.title))
+        .slice(0, 3);
+      const others = all.filter((s) => s.slug !== service.slug).slice(0, 12);
+      return { service, related, others };
+    }
+
     const db = publicDb();
     const [one, all, projects] = await Promise.all([
       db.from("services").select("*").eq("slug", data.slug).eq("is_published", true).maybeSingle(),
@@ -97,6 +137,16 @@ export const getService = createServerFn({ method: "GET" })
   });
 
 export const getProjects = createServerFn({ method: "GET" }).handler(async () => {
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlListPublished } = await import("@backend/db/mysql-queries.server");
+    try {
+      return (await mysqlListPublished("projects", "sort_order")) as unknown as Project[];
+    } catch (error) {
+      console.error("getProjects (mysql) failed:", error);
+      throw new Error("Unable to load projects right now.");
+    }
+  }
   const { data, error } = await publicDb()
     .from("projects")
     .select("*")
@@ -112,6 +162,30 @@ export const getProjects = createServerFn({ method: "GET" }).handler(async () =>
 export const getProject = createServerFn({ method: "GET" })
   .inputValidator((d: { slug: string }) => z.object({ slug }).parse(d))
   .handler(async ({ data }) => {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlGetOtherPublishedProjects, mysqlGetPublishedBySlug } =
+        await import("@backend/db/mysql-queries.server");
+      let row;
+      try {
+        row = await mysqlGetPublishedBySlug("projects", data.slug);
+      } catch (error) {
+        console.error(`getProject(${data.slug}) (mysql) failed:`, error);
+        throw new Error("Unable to load project details right now.");
+      }
+      if (!row) return null;
+      const project = row as unknown as Project;
+      const others = (await mysqlGetOtherPublishedProjects(project.id, 12).catch((err) => {
+        console.error("getProject related (mysql) failed:", err);
+        return [];
+      })) as unknown as Project[];
+      const related = [
+        ...others.filter((p) => p.category === project.category),
+        ...others.filter((p) => p.category !== project.category),
+      ].slice(0, 3);
+      return { project, related };
+    }
+
     const db = publicDb();
     const { data: row, error } = await db
       .from("projects")
@@ -154,6 +228,29 @@ export const getPosts = createServerFn({ method: "GET" })
       .parse(d),
   )
   .handler(async ({ data }) => {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlListPublishedPosts } = await import("@backend/db/mysql-queries.server");
+      try {
+        const res = await mysqlListPublishedPosts({
+          q: data.q,
+          category: data.category,
+          tag: data.tag,
+          page: data.page,
+          pageSize: PAGE_SIZE,
+        });
+        return {
+          posts: summarise(res.rows),
+          total: res.total,
+          pageSize: PAGE_SIZE,
+          categories: res.categories,
+        };
+      } catch (error) {
+        console.error("getPosts (mysql) failed:", error);
+        throw new Error("Unable to load blog posts right now.");
+      }
+    }
+
     const db = publicDb();
     const now = new Date().toISOString();
     const page = data.page ?? 1;
@@ -196,6 +293,31 @@ export const getPosts = createServerFn({ method: "GET" })
 export const getPost = createServerFn({ method: "GET" })
   .inputValidator((d: { slug: string }) => z.object({ slug }).parse(d))
   .handler(async ({ data }) => {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlGetOtherPublishedPosts, mysqlGetPublishedPost } =
+        await import("@backend/db/mysql-queries.server");
+      let row;
+      try {
+        row = await mysqlGetPublishedPost(data.slug);
+      } catch (error) {
+        console.error(`getPost(${data.slug}) (mysql) failed:`, error);
+        throw new Error("Unable to load this article right now.");
+      }
+      if (!row) return null;
+      const post = row as unknown as Post;
+      const rest = await mysqlGetOtherPublishedPosts(post.id, 12).catch((err) => {
+        console.error("getPost related (mysql) failed:", err);
+        return [];
+      });
+      const others = summarise(rest);
+      const related = [
+        ...others.filter((p) => p.category === post.category),
+        ...others.filter((p) => p.category !== post.category),
+      ].slice(0, 3);
+      return { post, related };
+    }
+
     const db = publicDb();
     const now = new Date().toISOString();
     const { data: row, error } = await db
@@ -229,6 +351,16 @@ export const getPost = createServerFn({ method: "GET" })
   });
 
 export const getFaqs = createServerFn({ method: "GET" }).handler(async () => {
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlListPublished } = await import("@backend/db/mysql-queries.server");
+    try {
+      return (await mysqlListPublished("faqs", "sort_order")) as unknown as Faq[];
+    } catch (error) {
+      console.error("getFaqs (mysql) failed:", error);
+      throw new Error("Unable to load FAQs right now.");
+    }
+  }
   const { data, error } = await publicDb()
     .from("faqs")
     .select("*")
@@ -244,10 +376,10 @@ export const getFaqs = createServerFn({ method: "GET" }).handler(async () => {
 /* ================================ identity ================================ */
 
 export const getMe = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     const roles = await requireStaff(context, ALL_ROLES);
-    return { roles, email: (context.claims as { email?: string }).email ?? "" };
+    return { roles, email: context.email };
   });
 
 /* =============================== collections ============================== */
@@ -260,11 +392,15 @@ function collectionOf(key: string) {
 }
 
 export const cmsList = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { collection: string }) => collectionInput.parse(d))
   .handler(async ({ context, data }) => {
     const c = collectionOf(data.collection);
     await requireStaff(context, c.roles);
+    if (context.driver === "mysql") {
+      const { mysqlAdminListCollection } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlAdminListCollection(c.table, c.orderBy, c.preset)) as Rec[];
+    }
     let q = untyped(context).from(c.table).select("*");
     for (const [k, v] of Object.entries(c.preset ?? {})) q = q.eq(k, v);
     const { data: rows, error } = await q
@@ -276,7 +412,7 @@ export const cmsList = createServerFn({ method: "GET" })
   });
 
 export const cmsSave = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { collection: string; id?: string | null; values: Rec }) =>
     collectionInput
       .extend({ id: id.nullish(), values: z.record(z.string(), z.unknown()) })
@@ -295,15 +431,22 @@ export const cmsSave = createServerFn({ method: "POST" })
     if (missing.length) throw new Error(`Please fill in: ${missing.join(", ")}`);
     if (c.table === "posts" && values["is_published"] === true && !values["published_at"])
       values["published_at"] = new Date().toISOString();
-    const db = untyped(context).from(c.table);
-    const res = data.id
-      ? await db.update(values).eq("id", data.id).select("*").single()
-      : await db
-          .insert({ ...c.preset, ...values })
-          .select("*")
-          .single();
-    fail(res.error);
-    const row = res.data as Rec;
+
+    let row: Rec;
+    if (context.driver === "mysql") {
+      const { mysqlAdminSaveCollectionRow } = await import("@backend/db/mysql-queries.server");
+      row = (await mysqlAdminSaveCollectionRow(c.table, data.id, values, c.preset)) as Rec;
+    } else {
+      const db = untyped(context).from(c.table);
+      const res = data.id
+        ? await db.update(values).eq("id", data.id).select("*").single()
+        : await db
+            .insert({ ...c.preset, ...values })
+            .select("*")
+            .single();
+      fail(res.error);
+      row = res.data as Rec;
+    }
     await audit(
       data.id ? "CONTENT_UPDATED" : "CONTENT_CREATED",
       c.key,
@@ -315,37 +458,47 @@ export const cmsSave = createServerFn({ method: "POST" })
   });
 
 export const cmsDelete = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { collection: string; id: string }) =>
     collectionInput.extend({ id }).parse(d),
   )
   .handler(async ({ context, data }) => {
     const c = collectionOf(data.collection);
     await requireStaff(context, c.roles);
-    const { error } = await untyped(context).from(c.table).delete().eq("id", data.id);
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminDeleteById } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminDeleteById(c.table, data.id);
+    } else {
+      const { error } = await untyped(context).from(c.table).delete().eq("id", data.id);
+      fail(error);
+    }
     await audit("CONTENT_DELETED", c.key, data.id, {}, context.userId);
     return { ok: true as const };
   });
 
 export const cmsReorder = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { collection: string; ids: string[] }) =>
     collectionInput.extend({ ids: z.array(id).max(500) }).parse(d),
   )
   .handler(async ({ context, data }) => {
     const c = collectionOf(data.collection);
     await requireStaff(context, c.roles);
-    const db = untyped(context);
-    const results = await Promise.all(
-      data.ids.map((rowId, i) =>
-        db
-          .from(c.table)
-          .update({ sort_order: i + 1 })
-          .eq("id", rowId),
-      ),
-    );
-    fail(results.find((r) => r.error)?.error ?? null);
+    if (context.driver === "mysql") {
+      const { mysqlAdminReorder } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminReorder(c.table, data.ids);
+    } else {
+      const db = untyped(context);
+      const results = await Promise.all(
+        data.ids.map((rowId, i) =>
+          db
+            .from(c.table)
+            .update({ sort_order: i + 1 })
+            .eq("id", rowId),
+        ),
+      );
+      fail(results.find((r) => r.error)?.error ?? null);
+    }
     await audit("CONTENT_REORDERED", c.key, null, { count: data.ids.length }, context.userId);
     return { ok: true as const };
   });
@@ -353,16 +506,20 @@ export const cmsReorder = createServerFn({ method: "POST" })
 /* ================================ settings ================================ */
 
 export const settingsGet = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }): Promise<SiteSettings> => {
     await requireStaff(context, ADMIN_ROLES);
-    const { data, error } = await context.supabase.from("site_settings").select("key,value");
+    if (context.driver === "mysql") {
+      const { mysqlAdminGetAllSettings } = await import("@backend/db/mysql-queries.server");
+      return mergeSettings(await mysqlAdminGetAllSettings());
+    }
+    const { data, error } = await context.supabase!.from("site_settings").select("key,value");
     fail(error);
     return mergeSettings((data ?? []) as never);
   });
 
 export const settingsSave = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { key: string; value: Rec }) =>
     z.object({ key: z.string().max(40), value: z.record(z.string(), z.unknown()) }).parse(d),
   )
@@ -378,10 +535,15 @@ export const settingsSave = createServerFn({ method: "POST" })
       const problems = themeProblems(merged);
       if (problems.length) throw new Error(problems.join(" "));
     }
-    const { error } = await context.supabase
-      .from("site_settings")
-      .upsert({ key: group.key, value: value as never, is_public: group.isPublic });
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminUpsertSetting } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminUpsertSetting(group.key, value, group.isPublic);
+    } else {
+      const { error } = await context
+        .supabase!.from("site_settings")
+        .upsert({ key: group.key, value: value as never, is_public: group.isPublic });
+      fail(error);
+    }
     await audit("SETTINGS_UPDATED", "settings", null, { group: group.key }, context.userId);
     return { ok: true as const };
   });
@@ -437,22 +599,42 @@ const toAdminPage = (r: Record<string, unknown>): AdminPage => ({
 });
 
 export const pagesList = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     await requireStaff(context, CONTENT_ROLES);
-    const { data, error } = await context.supabase.from("pages").select("*").order("created_at");
+    if (context.driver === "mysql") {
+      const { mysqlAdminListPages } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlAdminListPages()).map((r) => toAdminPage(r));
+    }
+    const { data, error } = await context.supabase!.from("pages").select("*").order("created_at");
     fail(error);
     return (data ?? []).map((r) => toAdminPage(r));
   });
 
 export const pageGet = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string }) => z.object({ id }).parse(d))
   .handler(async ({ context, data }) => {
     await requireStaff(context, CONTENT_ROLES);
+    if (context.driver === "mysql") {
+      const { mysqlAdminGetPageAndSaved } = await import("@backend/db/mysql-queries.server");
+      const { page, saved } = await mysqlAdminGetPageAndSaved(data.id);
+      if (!page) return null;
+      const blockData = await loadBlockData([], undefined, true);
+      return {
+        page: toAdminPage(page),
+        saved: saved.map((s) => ({
+          id: String(s["id"]),
+          name: String(s["name"]),
+          section: s["section"] as Section,
+        })),
+        blockData,
+      };
+    }
+
     const [page, saved] = await Promise.all([
-      context.supabase.from("pages").select("*").eq("id", data.id).maybeSingle(),
-      context.supabase.from("saved_sections").select("*").order("created_at"),
+      context.supabase!.from("pages").select("*").eq("id", data.id).maybeSingle(),
+      context.supabase!.from("saved_sections").select("*").order("created_at"),
     ]);
     fail(page.error);
     if (!page.data) return null;
@@ -475,7 +657,7 @@ const RESERVED = new Set(
 );
 
 export const pageCreate = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { title: string }) =>
     z.object({ title: z.string().trim().min(1).max(120) }).parse(d),
   )
@@ -496,18 +678,25 @@ export const pageCreate = createServerFn({ method: "POST" })
         props: { ...hero.defaults, title: data.title },
       },
     ];
-    const { data: row, error } = await context.supabase
-      .from("pages")
-      .insert({ title: data.title, slug: pageSlug, draft: draft as never })
-      .select("id")
-      .single();
-    fail(error);
-    await audit("PAGE_CREATED", "page", row!.id, { title: data.title }, context.userId);
-    return { id: row!.id };
+    let pageId: string;
+    if (context.driver === "mysql") {
+      const { mysqlAdminCreatePage } = await import("@backend/db/mysql-queries.server");
+      pageId = await mysqlAdminCreatePage(data.title, pageSlug, draft);
+    } else {
+      const { data: row, error } = await context
+        .supabase!.from("pages")
+        .insert({ title: data.title, slug: pageSlug, draft: draft as never })
+        .select("id")
+        .single();
+      fail(error);
+      pageId = row!.id;
+    }
+    await audit("PAGE_CREATED", "page", pageId, { title: data.title }, context.userId);
+    return { id: pageId };
   });
 
 export const pageSave = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator(
     (d: {
       id: string;
@@ -532,18 +721,45 @@ export const pageSave = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }) => {
     await requireStaff(context, CONTENT_ROLES);
-    const { data: current, error: readError } = await context.supabase
-      .from("pages")
+    const draft = cleanSections(data.draft);
+    if (context.driver === "mysql") {
+      const { mysqlAdminGetPageMeta, mysqlAdminUpdatePage } =
+        await import("@backend/db/mysql-queries.server");
+      const current = await mysqlAdminGetPageMeta(data.id);
+      if (!current) throw new Error("Page not found.");
+      const isSystem = current["is_system"] === true;
+      const nextSlug = isSystem ? String(current["slug"]) : slugify(data.slug);
+      if (!isSystem && (!nextSlug || RESERVED.has(nextSlug)))
+        throw new Error("That web address is reserved. Please choose another.");
+      const row = await mysqlAdminUpdatePage(data.id, {
+        title: data.title,
+        slug: nextSlug,
+        seo_title: data.seo_title,
+        seo_description: data.seo_description,
+        draft,
+        publish: data.publish,
+      });
+      await audit(
+        data.publish ? "PAGE_PUBLISHED" : "PAGE_DRAFT_SAVED",
+        "page",
+        data.id,
+        { title: data.title },
+        context.userId,
+      );
+      return toAdminPage(row);
+    }
+
+    const { data: current, error: readError } = await context
+      .supabase!.from("pages")
       .select("is_system,slug")
       .eq("id", data.id)
       .single();
     fail(readError);
-    const draft = cleanSections(data.draft);
     const nextSlug = current!.is_system ? current!.slug : slugify(data.slug);
     if (!current!.is_system && (!nextSlug || RESERVED.has(nextSlug)))
       throw new Error("That web address is reserved. Please choose another.");
-    const { data: row, error } = await context.supabase
-      .from("pages")
+    const { data: row, error } = await context
+      .supabase!.from("pages")
       .update({
         title: data.title,
         slug: nextSlug,
@@ -567,26 +783,38 @@ export const pageSave = createServerFn({ method: "POST" })
   });
 
 export const pageSetLive = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string; live: boolean }) =>
     z.object({ id, live: z.boolean() }).parse(d),
   )
   .handler(async ({ context, data }) => {
     await requireStaff(context, CONTENT_ROLES);
-    const { data: page } = await context.supabase
-      .from("pages")
-      .select("is_system,draft,published")
-      .eq("id", data.id)
-      .single();
-    if (page?.is_system && !data.live) throw new Error("The Home and About pages stay published.");
-    const { error } = await context.supabase
-      .from("pages")
-      .update({
-        is_published: data.live,
-        ...(data.live && !page?.published ? { published: page?.draft ?? [] } : {}),
-      })
-      .eq("id", data.id);
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminGetPageMeta, mysqlAdminSetPageLive } =
+        await import("@backend/db/mysql-queries.server");
+      const page = await mysqlAdminGetPageMeta(data.id);
+      if (!page) throw new Error("Page not found.");
+      if (page["is_system"] === true && !data.live)
+        throw new Error("The Home and About pages stay published.");
+      const fallback = data.live && !page["published"] ? (page["draft"] ?? []) : undefined;
+      await mysqlAdminSetPageLive(data.id, data.live, fallback);
+    } else {
+      const { data: page } = await context
+        .supabase!.from("pages")
+        .select("is_system,draft,published")
+        .eq("id", data.id)
+        .single();
+      if (page?.is_system && !data.live)
+        throw new Error("The Home and About pages stay published.");
+      const { error } = await context
+        .supabase!.from("pages")
+        .update({
+          is_published: data.live,
+          ...(data.live && !page?.published ? { published: page?.draft ?? [] } : {}),
+        })
+        .eq("id", data.id);
+      fail(error);
+    }
     await audit(
       data.live ? "PAGE_PUBLISHED" : "PAGE_UNPUBLISHED",
       "page",
@@ -598,22 +826,27 @@ export const pageSetLive = createServerFn({ method: "POST" })
   });
 
 export const pageDelete = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string }) => z.object({ id }).parse(d))
   .handler(async ({ context, data }) => {
     await requireStaff(context, CONTENT_ROLES);
-    const { error } = await context.supabase
-      .from("pages")
-      .delete()
-      .eq("id", data.id)
-      .eq("is_system", false);
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminDeleteNonSystemPage } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminDeleteNonSystemPage(data.id);
+    } else {
+      const { error } = await context
+        .supabase!.from("pages")
+        .delete()
+        .eq("id", data.id)
+        .eq("is_system", false);
+      fail(error);
+    }
     await audit("PAGE_DELETED", "page", data.id, {}, context.userId);
     return { ok: true as const };
   });
 
 export const savedSectionSave = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { name: string; section: Section }) =>
     z.object({ name: z.string().trim().min(1).max(80), section: z.unknown() }).parse(d),
   )
@@ -621,8 +854,13 @@ export const savedSectionSave = createServerFn({ method: "POST" })
     await requireStaff(context, CONTENT_ROLES);
     const [section] = cleanSections([data.section]);
     if (!section) throw new Error("That section can't be saved.");
-    const { data: row, error } = await context.supabase
-      .from("saved_sections")
+    if (context.driver === "mysql") {
+      const { mysqlAdminInsertSavedSection } = await import("@backend/db/mysql-queries.server");
+      const rowId = await mysqlAdminInsertSavedSection(data.name, section);
+      return { id: rowId, name: data.name, section };
+    }
+    const { data: row, error } = await context
+      .supabase!.from("saved_sections")
       .insert({ name: data.name, section: section as never })
       .select("id")
       .single();
@@ -631,12 +869,17 @@ export const savedSectionSave = createServerFn({ method: "POST" })
   });
 
 export const savedSectionDelete = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string }) => z.object({ id }).parse(d))
   .handler(async ({ context, data }) => {
     await requireStaff(context, CONTENT_ROLES);
-    const { error } = await context.supabase.from("saved_sections").delete().eq("id", data.id);
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminDeleteById } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminDeleteById("saved_sections", data.id);
+    } else {
+      const { error } = await context.supabase!.from("saved_sections").delete().eq("id", data.id);
+      fail(error);
+    }
     return { ok: true as const };
   });
 
@@ -658,11 +901,15 @@ const mediaPath = z
 const mediaUrl = (path: string) => `/api/media/${path}`;
 
 export const mediaList = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     await requireStaff(context, PROJECT_ROLES);
-    const { data, error } = await context.supabase
-      .from("media")
+    if (context.driver === "mysql") {
+      const { mysqlAdminListMedia } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlAdminListMedia()) as unknown as MediaItem[];
+    }
+    const { data, error } = await context
+      .supabase!.from("media")
       .select("*")
       .order("created_at", { ascending: false })
       .order("id")
@@ -671,9 +918,9 @@ export const mediaList = createServerFn({ method: "GET" })
     return (data ?? []) as MediaItem[];
   });
 
-/** Called after the browser has uploaded the file to private storage. */
+/** Called after the file has been uploaded to private storage or local disk. */
 export const mediaRegister = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator(
     (d: { id?: string | null; name: string; path: string; mime_type: string; size: number }) =>
       z
@@ -698,26 +945,52 @@ export const mediaRegister = createServerFn({ method: "POST" })
       mime_type: data.mime_type,
       size: data.size,
     };
+    if (context.driver === "mysql") {
+      const [{ mysqlAdminInsertMedia, mysqlAdminReplaceMedia }, { deleteLocalMediaFile }] =
+        await Promise.all([
+          import("@backend/db/mysql-queries.server"),
+          import("@backend/lib/media-storage.server"),
+        ]);
+      if (data.id) {
+        const { item, old } = await mysqlAdminReplaceMedia(data.id, fields);
+        const oldPath = old?.["path"] ? String(old["path"]) : null;
+        if (oldPath && oldPath !== data.path) await deleteLocalMediaFile(oldPath);
+        await audit("MEDIA_REPLACED", "media", data.id, { name: data.name }, context.userId);
+        return {
+          item: item as unknown as MediaItem,
+          previousUrl: old?.["url"] ? String(old["url"]) : null,
+        };
+      }
+      const item = await mysqlAdminInsertMedia({ ...fields, name: data.name });
+      await audit(
+        "MEDIA_UPLOADED",
+        "media",
+        String(item["id"]),
+        { name: data.name },
+        context.userId,
+      );
+      return { item: item as unknown as MediaItem, previousUrl: null };
+    }
+
     if (data.id) {
-      // Replace: every place using the old address is pointed at the new file.
-      const { data: old } = await context.supabase
-        .from("media")
+      const { data: old } = await context
+        .supabase!.from("media")
         .select("url,path")
         .eq("id", data.id)
         .single();
-      const { data: row, error } = await context.supabase
-        .from("media")
+      const { data: row, error } = await context
+        .supabase!.from("media")
         .update(fields)
         .eq("id", data.id)
         .select("*")
         .single();
       fail(error);
-      if (old?.path) await context.supabase.storage.from("media").remove([old.path]);
+      if (old?.path) await context.supabase!.storage.from("media").remove([old.path]);
       await audit("MEDIA_REPLACED", "media", data.id, { name: data.name }, context.userId);
       return { item: row as MediaItem, previousUrl: old?.url ?? null };
     }
-    const { data: row, error } = await context.supabase
-      .from("media")
+    const { data: row, error } = await context
+      .supabase!.from("media")
       .insert({ ...fields, name: data.name })
       .select("*")
       .single();
@@ -727,7 +1000,7 @@ export const mediaRegister = createServerFn({ method: "POST" })
   });
 
 export const mediaUpdate = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string; name: string; alt: string; folder: string }) =>
     z
       .object({
@@ -741,24 +1014,47 @@ export const mediaUpdate = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     await requireStaff(context, PROJECT_ROLES);
     const { id: mediaId, ...fields } = data;
-    const { error } = await context.supabase.from("media").update(fields).eq("id", mediaId);
-    fail(error);
+    if (context.driver === "mysql") {
+      const { mysqlAdminUpdateMediaMeta } = await import("@backend/db/mysql-queries.server");
+      await mysqlAdminUpdateMediaMeta(mediaId, fields);
+    } else {
+      const { error } = await context.supabase!.from("media").update(fields).eq("id", mediaId);
+      fail(error);
+    }
     return { ok: true as const };
   });
 
 export const mediaDelete = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { id: string }) => z.object({ id }).parse(d))
   .handler(async ({ context, data }) => {
     await requireStaff(context, PROJECT_ROLES);
-    const { data: row } = await context.supabase
-      .from("media")
+    if (context.driver === "mysql") {
+      const [{ mysqlAdminDeleteById, mysqlAdminGetMediaById }, { deleteLocalMediaFile }] =
+        await Promise.all([
+          import("@backend/db/mysql-queries.server"),
+          import("@backend/lib/media-storage.server"),
+        ]);
+      const row = await mysqlAdminGetMediaById(data.id);
+      await mysqlAdminDeleteById("media", data.id);
+      if (row?.["path"]) await deleteLocalMediaFile(String(row["path"]));
+      await audit(
+        "MEDIA_DELETED",
+        "media",
+        data.id,
+        { name: row?.["name"] ? String(row["name"]) : "" },
+        context.userId,
+      );
+      return { ok: true as const };
+    }
+    const { data: row } = await context
+      .supabase!.from("media")
       .select("path,name")
       .eq("id", data.id)
       .single();
-    const { error } = await context.supabase.from("media").delete().eq("id", data.id);
+    const { error } = await context.supabase!.from("media").delete().eq("id", data.id);
     fail(error);
-    if (row?.path) await context.supabase.storage.from("media").remove([row.path]);
+    if (row?.path) await context.supabase!.storage.from("media").remove([row.path]);
     await audit("MEDIA_DELETED", "media", data.id, { name: row?.name ?? "" }, context.userId);
     return { ok: true as const };
   });
@@ -768,9 +1064,13 @@ export const mediaDelete = createServerFn({ method: "POST" })
 const roleList = z.array(z.enum(ALL_ROLES as [Role, ...Role[]])).max(5);
 
 export const usersList = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     await requireStaff(context, SUPER_ROLES);
+    if (context.driver === "mysql") {
+      const { mysqlListUsers } = await import("@backend/db/mysql-queries.server");
+      return mysqlListUsers(context.userId);
+    }
     const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
     const [users, roles] = await Promise.all([
       supabaseAdmin.auth.admin.listUsers({ perPage: 200 }),
@@ -788,7 +1088,7 @@ export const usersList = createServerFn({ method: "GET" })
   });
 
 export const userCreate = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { email: string; password: string; roles: Role[] }) =>
     z
       .object({
@@ -800,6 +1100,16 @@ export const userCreate = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }) => {
     await requireStaff(context, SUPER_ROLES);
+    if (context.driver === "mysql") {
+      const [{ hashPassword }, { mysqlCreateUser }] = await Promise.all([
+        import("@backend/lib/auth.server"),
+        import("@backend/db/mysql-queries.server"),
+      ]);
+      const pwHash = await hashPassword(data.password);
+      const userId = await mysqlCreateUser(data.email, pwHash, data.roles);
+      await audit("USER_CREATED", "user", userId, { roles: data.roles }, context.userId);
+      return { ok: true as const };
+    }
     const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
     const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
       email: data.email,
@@ -816,7 +1126,7 @@ export const userCreate = createServerFn({ method: "POST" })
   });
 
 export const userSetRoles = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { userId: string; roles: Role[] }) =>
     z.object({ userId: id, roles: roleList }).parse(d),
   )
@@ -824,29 +1134,39 @@ export const userSetRoles = createServerFn({ method: "POST" })
     await requireStaff(context, SUPER_ROLES);
     if (data.userId === context.userId && !data.roles.includes("super_admin"))
       throw new Error("You can't remove your own Super Admin role.");
-    const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
-    const del = await supabaseAdmin.from("user_roles").delete().eq("user_id", data.userId);
-    if (del.error) throw new Error(del.error.message);
-    if (data.roles.length) {
-      const ins = await supabaseAdmin
-        .from("user_roles")
-        .insert(data.roles.map((role) => ({ user_id: data.userId, role })));
-      if (ins.error) throw new Error(ins.error.message);
+    if (context.driver === "mysql") {
+      const { mysqlSetUserRoles } = await import("@backend/db/mysql-queries.server");
+      await mysqlSetUserRoles(data.userId, data.roles);
+    } else {
+      const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
+      const del = await supabaseAdmin.from("user_roles").delete().eq("user_id", data.userId);
+      if (del.error) throw new Error(del.error.message);
+      if (data.roles.length) {
+        const ins = await supabaseAdmin
+          .from("user_roles")
+          .insert(data.roles.map((role) => ({ user_id: data.userId, role })));
+        if (ins.error) throw new Error(ins.error.message);
+      }
     }
     await audit("USER_ROLES_CHANGED", "user", data.userId, { roles: data.roles }, context.userId);
     return { ok: true as const };
   });
 
 export const userDelete = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .inputValidator((d: { userId: string }) => z.object({ userId: id }).parse(d))
   .handler(async ({ context, data }) => {
     await requireStaff(context, SUPER_ROLES);
     if (data.userId === context.userId) throw new Error("You can't remove your own account.");
-    const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
-    await supabaseAdmin.from("user_roles").delete().eq("user_id", data.userId);
-    const { error } = await supabaseAdmin.auth.admin.deleteUser(data.userId);
-    if (error) throw new Error(error.message);
+    if (context.driver === "mysql") {
+      const { mysqlDeleteUser } = await import("@backend/db/mysql-queries.server");
+      await mysqlDeleteUser(data.userId);
+    } else {
+      const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
+      await supabaseAdmin.from("user_roles").delete().eq("user_id", data.userId);
+      const { error } = await supabaseAdmin.auth.admin.deleteUser(data.userId);
+      if (error) throw new Error(error.message);
+    }
     await audit("USER_REMOVED", "user", data.userId, {}, context.userId);
     return { ok: true as const };
   });
@@ -854,16 +1174,28 @@ export const userDelete = createServerFn({ method: "POST" })
 /* ================================ dashboard =============================== */
 
 export const dashboardStats = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireAuth])
   .handler(async ({ context }) => {
     const roles = await requireStaff(context, ALL_ROLES);
+    const seesLeads = canAccess(roles, LEAD_ROLES);
+    if (context.driver === "mysql") {
+      const { mysqlDashboardStats } = await import("@backend/db/mysql-queries.server");
+      return (await mysqlDashboardStats(seesLeads)) as {
+        services: number;
+        projects: number;
+        posts: number;
+        pages: number;
+        leads: number | null;
+        newLeads: number | null;
+        activity: Rec[];
+      };
+    }
     const db = untyped(context);
     const count = async (table: string, filter?: [string, string | boolean]) => {
       let q = db.from(table).select("*", { count: "exact", head: true });
       if (filter) q = q.eq(filter[0], filter[1]);
       return (await q).count ?? 0;
     };
-    const seesLeads = canAccess(roles, LEAD_ROLES);
     const [services, projects, posts, pages, leads, newLeads, activity] = await Promise.all([
       count("services", ["is_published", true]),
       count("projects", ["is_published", true]),

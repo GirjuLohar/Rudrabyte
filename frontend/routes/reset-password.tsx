@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { useServerFn } from "@tanstack/react-start";
+import { completePasswordReset, getAuthStatus } from "@backend/functions/auth.functions";
+import { hasSupabaseClientEnv } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,6 +33,8 @@ export const Route = createFileRoute("/reset-password")({
 
 function ResetPasswordPage() {
   const navigate = useNavigate();
+  const [authMode, setAuthMode] = useState<"mysql" | "supabase">("mysql");
+  const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -38,15 +42,47 @@ function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
+  const fetchStatus = useServerFn(getAuthStatus);
+  const finishReset = useServerFn(completePasswordReset);
+
   useEffect(() => {
-    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY" || event === "SIGNED_IN") setReady(true);
-    });
-    void supabase.auth.getSession().then(({ data }) => {
-      if (data.session) setReady(true);
-    });
-    return () => sub.subscription.unsubscribe();
-  }, []);
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    const urlToken = new URLSearchParams(window.location.search).get("token")?.trim() || null;
+
+    void fetchStatus()
+      .then(async (status) => {
+        if (cancelled) return;
+        setAuthMode(status.mode);
+        if (status.mode === "mysql") {
+          if (urlToken) {
+            setToken(urlToken);
+            setReady(true);
+          }
+          return;
+        }
+        if (hasSupabaseClientEnv()) {
+          const { supabase } = await import("@/integrations/supabase/client");
+          const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+            if (event === "PASSWORD_RECOVERY" || event === "SIGNED_IN") setReady(true);
+          });
+          cleanup = () => sub.subscription.unsubscribe();
+          const { data } = await supabase.auth.getSession();
+          if (!cancelled && data.session) setReady(true);
+        }
+      })
+      .catch(() => {
+        if (urlToken && !cancelled) {
+          setToken(urlToken);
+          setReady(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [fetchStatus]);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -60,14 +96,33 @@ function ResetPasswordPage() {
       return;
     }
     setBusy(true);
-    const { error: updateError } = await supabase.auth.updateUser({ password });
-    setBusy(false);
-    if (updateError) {
-      setError(updateError.message);
-      return;
+    try {
+      if (authMode === "mysql") {
+        if (!token) {
+          setError("Reset token is missing.");
+          return;
+        }
+        const res = await finishReset({ data: { token, newPassword: password } });
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        setDone(true);
+        setTimeout(() => void navigate({ to: "/auth", replace: true }), 1200);
+        return;
+      }
+
+      const { supabase } = await import("@/integrations/supabase/client");
+      const { error: updateError } = await supabase.auth.updateUser({ password });
+      if (updateError) {
+        setError(updateError.message);
+        return;
+      }
+      setDone(true);
+      setTimeout(() => void navigate({ to: "/dashboard", replace: true }), 1200);
+    } finally {
+      setBusy(false);
     }
-    setDone(true);
-    setTimeout(() => void navigate({ to: "/dashboard", replace: true }), 1200);
   }
 
   return (
@@ -89,7 +144,9 @@ function ResetPasswordPage() {
           )}
           {done ? (
             <p className="mt-4 text-sm text-muted-foreground">
-              Password updated. Taking you to the dashboard…
+              {authMode === "mysql"
+                ? "Password updated. Taking you to sign in…"
+                : "Password updated. Taking you to the dashboard…"}
             </p>
           ) : (
             <form onSubmit={onSubmit} className="mt-6 space-y-4">

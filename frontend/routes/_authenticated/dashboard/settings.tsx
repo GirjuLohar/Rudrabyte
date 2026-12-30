@@ -2,12 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  changePassword as changePasswordServer,
+  getAuthStatus,
+} from "@backend/functions/auth.functions";
 import {
   logAuthEvent,
   listAuditLogs,
   getIntegrationStatus,
 } from "@backend/functions/admin.functions";
+import { hasSupabaseClientEnv } from "@/lib/auth-client";
 import { googleAnalyticsId, clarityId } from "@/lib/analytics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +23,7 @@ export const Route = createFileRoute("/_authenticated/dashboard/settings")({
 });
 
 function SettingsPage() {
+  const [authMode, setAuthMode] = useState<"mysql" | "supabase">("mysql");
   const [email, setEmail] = useState("");
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -27,6 +32,8 @@ function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const fetchStatus = useServerFn(getAuthStatus);
+  const updatePasswordLocal = useServerFn(changePasswordServer);
   const logEvent = useServerFn(logAuthEvent);
   const fetchLogs = useServerFn(listAuditLogs);
   const fetchIntegrations = useServerFn(getIntegrationStatus);
@@ -37,6 +44,11 @@ function SettingsPage() {
   });
 
   const integrationRows = [
+    {
+      label: `Database (${integrations?.dbDriver === "supabase" ? "Supabase" : "MilesWeb MySQL / MariaDB"})`,
+      ready: Boolean(integrations?.dbConfigured),
+      pending: "Missing database environment configuration",
+    },
     {
       label: "Production web address",
       ready: Boolean(integrations?.siteUrl ?? import.meta.env["VITE_SITE_URL"]),
@@ -66,10 +78,19 @@ function SettingsPage() {
   });
 
   useEffect(() => {
-    void supabase.auth.getUser().then(({ data }) => {
-      setEmail(data.user?.email ?? "");
+    void fetchStatus().then(async (status) => {
+      setAuthMode(status.mode);
+      if (status.user?.email) {
+        setEmail(status.user.email);
+        return;
+      }
+      if (status.mode === "supabase" && hasSupabaseClientEnv()) {
+        const { supabase } = await import("@/integrations/supabase/client");
+        const { data } = await supabase.auth.getUser();
+        setEmail(data.user?.email ?? "");
+      }
     });
-  }, []);
+  }, [fetchStatus]);
 
   async function changePassword(e: React.FormEvent) {
     e.preventDefault();
@@ -84,24 +105,42 @@ function SettingsPage() {
       return;
     }
     setBusy(true);
-    const { error: updateError } = await supabase.auth.updateUser({
-      password: next,
-      // Required by the account security policy for signed-in changes.
-      ...({ current_password: current } as Record<string, string>),
-    });
-    setBusy(false);
-    if (updateError) {
-      setError(updateError.message);
-      return;
-    }
-    setCurrent("");
-    setNext("");
-    setConfirm("");
-    setNotice("Password updated.");
     try {
-      await logEvent({ data: { action: "PASSWORD_CHANGED" } });
-    } catch {
-      /* ignore */
+      if (authMode === "mysql") {
+        const res = await updatePasswordLocal({
+          data: { currentPassword: current, newPassword: next },
+        });
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        setCurrent("");
+        setNext("");
+        setConfirm("");
+        setNotice("Password updated.");
+        return;
+      }
+
+      const { supabase } = await import("@/integrations/supabase/client");
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: next,
+        ...({ current_password: current } as Record<string, string>),
+      });
+      if (updateError) {
+        setError(updateError.message);
+        return;
+      }
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      setNotice("Password updated.");
+      try {
+        await logEvent({ data: { action: "PASSWORD_CHANGED" } });
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -110,8 +149,7 @@ function SettingsPage() {
       <div>
         <h1 className="font-display text-2xl font-semibold text-foreground">Settings</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          This is a single shared admin account, so activity records show what happened — not which
-          team member did it.
+          Manage your account password, integration readiness and recent activity.
         </p>
       </div>
 

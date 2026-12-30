@@ -21,8 +21,9 @@ function readPublicEnv(serverKey: string, viteKey: string): string {
 }
 
 /**
- * Visitor-level database client. It can only read what the access rules mark
- * as published, so nothing here can leak drafts, enquiries or private settings.
+ * Visitor-level database client for Supabase mode. It can only read what the
+ * access rules mark as published, so nothing here can leak drafts, enquiries
+ * or private settings.
  */
 export function publicDb(): SupabaseClient {
   const url = readPublicEnv("SUPABASE_URL", "VITE_SUPABASE_URL");
@@ -74,6 +75,24 @@ export function summarise(rows: unknown[] | null): PostSummary[] {
 
 export async function loadSite(db?: SupabaseClient) {
   try {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (!db && resolveDbDriver() === "mysql") {
+      const { mysqlGetPublishedServiceLinks, mysqlLoadPublicSettings } =
+        await import("@backend/db/mysql-queries.server");
+      const [settings, services] = await Promise.all([
+        mysqlLoadPublicSettings().catch((err) => {
+          console.error("loadSite site_settings (mysql) failed:", err);
+          return [];
+        }),
+        mysqlGetPublishedServiceLinks().catch((err) => {
+          console.error("loadSite services (mysql) failed:", err);
+          return [];
+        }),
+      ]);
+      const { crm: _crm, ...pub } = mergeSettings(settings);
+      return { settings: pub as PublicSettings, services: services as ServiceLink[] };
+    }
+
     const client = db ?? publicDb();
     const [settings, services] = await Promise.all([
       client.from("site_settings").select("key,value").eq("is_public", true),
@@ -100,9 +119,53 @@ export async function loadBlockData(
   db?: SupabaseClient,
   all = false,
 ): Promise<BlockData> {
-  const client = db ?? publicDb();
   const need = neededData(sections);
   const want = (k: keyof typeof need) => all || need[k];
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+
+  if (!db && resolveDbDriver() === "mysql") {
+    const { mysqlListPublished, mysqlListRecentPublishedPosts } =
+      await import("@backend/db/mysql-queries.server");
+    const safeList = async (on: boolean, table: string) => {
+      if (!on) return [];
+      try {
+        return await mysqlListPublished(table, "sort_order");
+      } catch (err) {
+        console.error(`loadBlockData ${table} (mysql) failed:`, err);
+        return [];
+      }
+    };
+    const [services, projects, testimonials, faqs, team, logos, pricing, posts] = await Promise.all(
+      [
+        safeList(want("services"), "services"),
+        safeList(want("projects"), "projects"),
+        safeList(want("testimonials"), "testimonials"),
+        safeList(want("faqs"), "faqs"),
+        safeList(want("team"), "team_members"),
+        safeList(want("logos"), "client_logos"),
+        safeList(want("pricing"), "pricing_plans"),
+        want("posts")
+          ? mysqlListRecentPublishedPosts(6).catch((err) => {
+              console.error("loadBlockData posts (mysql) failed:", err);
+              return [];
+            })
+          : Promise.resolve([]),
+      ],
+    );
+    return {
+      ...emptyBlockData,
+      services: services as unknown as Service[],
+      projects: projects as unknown as Project[],
+      testimonials: testimonials as never,
+      faqs: faqs as never,
+      team: team as never,
+      logos: logos as never,
+      pricing: pricing as never,
+      posts: summarise(posts),
+    };
+  }
+
+  const client = db ?? publicDb();
   const list = async (on: boolean, table: string, order = "sort_order") => {
     if (!on) return [];
     const { data, error } = await client
@@ -152,6 +215,28 @@ export async function loadBlockData(
 }
 
 export async function loadPage(slug: string) {
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlGetPublishedPage } = await import("@backend/db/mysql-queries.server");
+    let row;
+    try {
+      row = await mysqlGetPublishedPage(slug);
+    } catch (error) {
+      console.error(`loadPage(${slug}) (mysql) failed:`, error);
+      throw new Error("Unable to load page content right now.");
+    }
+    if (!row) return null;
+    const page: PageRecord = {
+      id: row.id,
+      slug: row.slug,
+      title: row.title,
+      sections: row.published,
+      seo_title: row.seo_title,
+      seo_description: row.seo_description,
+    };
+    return { page, data: await loadBlockData(row.published) };
+  }
+
   const db = publicDb();
   const { data, error } = await db
     .from("pages")
@@ -178,6 +263,12 @@ export async function loadPage(slug: string) {
 
 /** Every public, indexable address — used by the sitemap. */
 export async function loadSitemapPaths() {
+  const { resolveDbDriver } = await import("@backend/db/config.server");
+  if (resolveDbDriver() === "mysql") {
+    const { mysqlLoadSitemapRows } = await import("@backend/db/mysql-queries.server");
+    return mysqlLoadSitemapRows();
+  }
+
   const db = publicDb();
   const now = new Date().toISOString();
   const [services, projects, posts, pages] = await Promise.all([

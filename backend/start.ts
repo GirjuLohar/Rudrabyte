@@ -3,12 +3,15 @@ import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/r
 import { renderErrorPage } from "./lib/error-page";
 import { securityHeaders } from "./lib/security-headers";
 
-// Browser-only session attachment: during SSR there is no browser session, and
-// calling supabase.auth.getSession() on the server would fail public routes
-// whenever VITE_SUPABASE_* env vars are absent. Protected server functions
-// still enforce `requireSupabaseAuth` and `requireStaff` on the server.
+// Optional Supabase browser token attacher.
+// In MilesWeb MySQL mode, authentication uses the HttpOnly `rb_session` cookie
+// automatically sent on same-origin requests, and VITE_SUPABASE_* vars are absent.
 const ssrSafeSupabaseAuth = createMiddleware({ type: "function" }).client(async ({ next }) => {
   if (typeof window === "undefined") {
+    return next();
+  }
+  const viteEnv = import.meta.env as Record<string, string | undefined>;
+  if (!viteEnv["VITE_SUPABASE_URL"]?.trim() || !viteEnv["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim()) {
     return next();
   }
   try {

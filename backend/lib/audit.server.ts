@@ -1,14 +1,21 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@backend/shared/supabase-types";
+import type { AuthContext } from "./auth-middleware.server";
 import { canAccess, type Role } from "@backend/shared/cms/schema";
 
-export type StaffContext = { supabase: SupabaseClient<Database>; userId: string };
+export type StaffContext = AuthContext;
 
 /**
- * Confirms the signed-in user holds one of the allowed roles. The lookup runs
- * as that user under the database access rules — never with elevated rights.
+ * Confirms the signed-in user holds one of the allowed roles.
+ * In MySQL mode, checks `user_roles` directly via parameterized SQL.
+ * In Supabase mode, checks `user_roles` as the authenticated user under RLS.
  */
 export async function requireStaff(context: StaffContext, allowed: readonly Role[]) {
+  if (context.driver === "mysql") {
+    const { mysqlGetUserRoles } = await import("@backend/db/mysql-queries.server");
+    const roles = await mysqlGetUserRoles(context.userId);
+    if (!canAccess(roles, allowed)) throw new Error("Forbidden");
+    return roles as string[];
+  }
+  if (!context.supabase) throw new Error("Unauthorized");
   const { data, error } = await context.supabase
     .from("user_roles")
     .select("role")
@@ -27,6 +34,12 @@ export async function audit(
   userId: string | null,
 ) {
   try {
+    const { resolveDbDriver } = await import("@backend/db/config.server");
+    if (resolveDbDriver() === "mysql") {
+      const { mysqlInsertAuditLog } = await import("@backend/db/mysql-queries.server");
+      await mysqlInsertAuditLog(action, entityType, entityId, metadata, userId);
+      return;
+    }
     const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
     await supabaseAdmin.from("audit_logs").insert({
       action,

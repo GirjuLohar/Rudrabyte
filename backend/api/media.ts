@@ -1,14 +1,21 @@
-import { supabaseAdmin } from "@backend/integrations/supabase/client.server";
+import { resolveDbDriver } from "@backend/db/config.server";
+import { isSafeMediaPath, serveLocalMediaFile } from "@backend/lib/media-storage.server";
 
 /**
  * Serves files from the private media library. Uploads are staff-only; this
  * address only streams them to visitors, so no storage needs to be public.
  */
 export async function handleMediaRequest(request: Request, splat: string): Promise<Response> {
-  if (!/^[a-z0-9]+(\/[a-zA-Z0-9._-]+)+$/.test(splat) || splat.includes("..")) {
+  if (!isSafeMediaPath(splat)) {
     return new Response("Not found", { status: 404 });
   }
   try {
+    if (resolveDbDriver() === "mysql") {
+      const localResponse = await serveLocalMediaFile(request, splat);
+      return localResponse ?? new Response("Not found", { status: 404 });
+    }
+
+    const { supabaseAdmin } = await import("@backend/integrations/supabase/client.server");
     const { data, error } = await supabaseAdmin.storage.from("media").createSignedUrl(splat, 120);
     if (error || !data?.signedUrl) {
       if (error) console.error("media signed URL failed:", error.message);
